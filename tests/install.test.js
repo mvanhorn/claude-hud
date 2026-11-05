@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { lstat, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -171,11 +172,63 @@ test('Windows shells launch through cmd.exe', async () => {
   });
 });
 
-test('install picks the shell Claude Code runs statusLine with', async () => {
+test('install picks the shell Claude Code runs statusLine with', async (t) => {
   const { detectShell } = await import('../install.mjs');
+  t.mock.method(fs, 'statSync', () => { throw new Error('missing'); });
   assert.equal(detectShell({}, 'linux'), 'posix');
   assert.equal(detectShell({}, 'darwin'), 'posix');
   assert.equal(detectShell({ MSYSTEM: 'MINGW64' }, 'win32'), 'gitbash');
   assert.equal(detectShell({ SHELL: '/usr/bin/bash' }, 'win32'), 'gitbash');
   assert.equal(detectShell({}, 'win32'), 'powershell');
+  const hint = { CLAUDE_CODE_GIT_BASH_PATH: 'D:\\My Programs\\Git\\bin\\bash.exe' };
+  assert.equal(detectShell(hint, 'win32'), 'gitbash');
+  assert.equal(detectShell(hint, 'linux'), 'posix');
+  assert.equal(detectShell(hint, 'darwin'), 'posix');
+  for (const value of ['', '   ']) {
+    assert.equal(detectShell({ CLAUDE_CODE_GIT_BASH_PATH: value }, 'win32'), 'powershell');
+  }
+});
+
+test('Windows shell detection checks standard Git Bash files without running them', async (t) => {
+  const { detectShell } = await import('../install.mjs');
+  for (const [env, candidate] of [
+    [{ ProgramFiles: 'D:\\Apps' }, 'D:\\Apps\\Git\\bin\\bash.exe'],
+    [{ 'ProgramFiles(x86)': 'D:\\Apps (x86)' }, 'D:\\Apps (x86)\\Git\\bin\\bash.exe'],
+    [{ SystemDrive: 'E:' }, 'E:\\Program Files\\Git\\bin\\bash.exe'],
+    [{}, 'C:\\Program Files (x86)\\Git\\bin\\bash.exe'],
+  ]) {
+    for (const state of ['file', 'missing', 'inaccessible', 'directory']) {
+      const observed = [];
+      t.mock.method(fs, 'statSync', (file) => {
+        observed.push(file);
+        if (file !== candidate || state === 'missing') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        if (state === 'inaccessible') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return { isFile: () => state === 'file' };
+      });
+      assert.equal(detectShell(env, 'win32'), state === 'file' ? 'gitbash' : 'powershell');
+      assert.ok(observed.includes(candidate));
+      t.mock.restoreAll();
+    }
+  }
+});
+
+test('automatic Windows selection writes the Git Bash command and stub; shell flags win', async () => {
+  const { install: writeInstall } = await import('../install.mjs');
+  await withConfigDir(async (configDir) => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...original, value: 'win32' });
+    try {
+      const env = { CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Program Files\\Git\\bin\\bash.exe' };
+      const automatic = writeInstall({ configDir, env });
+      assert.equal(automatic.shell, 'gitbash');
+      assert.equal(automatic.command, 'exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/statusline.cmd"');
+      assert.equal(await readFile(path.join(configDir, 'plugins', 'claude-hud', 'statusline.cmd'), 'utf8'),
+        `@echo off\r\n"${process.execPath}" "%~dp0statusline.mjs"\r\n`);
+      for (const shell of ['powershell', 'gitbash', 'posix']) {
+        assert.equal(writeInstall({ configDir, env, argv: ['--shell', shell] }).shell, shell);
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+  });
 });

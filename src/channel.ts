@@ -48,6 +48,7 @@ export interface Facts {
   configPath: string;
   undoPath: string;
   cwd: string;
+  shell: 'posix' | 'gitbash' | 'powershell';
   /** The last render Claude Code ran, written by hud.mjs: when, on what, how it went, and its input. */
   heartbeat: { at: number; runtime: string; path: string; outcome: string; columns: number | null; stdin: StdinData | null } | null;
 }

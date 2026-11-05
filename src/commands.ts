@@ -133,6 +133,9 @@ function doctor(facts: Facts, paths: Paths, loaded: LoadedConfig, now: number): 
   const findings: string[] = [];
   if (kind === "none") findings.push("No statusLine is set. Fix: `hud install`.");
   if (kind === "other") findings.push(`statusLine runs another command (${redact(command)}). Fix: ask the user, then \`hud install --replace\`.`);
+  if (kind === "claude-hud" && facts.shell === "gitbash" && /^\s*["']?(?:[A-Za-z]:\\|\\\\)[^"'\r\n]*\\cmd\.exe["']?(?:\s|$)/i.test(command)) {
+    findings.push("statusLine uses a backslash cmd.exe launcher that Git Bash cannot run. Fix: `hud install --shell gitbash`.");
+  }
   if (hooksOff) findings.push(`disableAllHooks is true in ${hooksOff.scope} settings (${hooksOff.file}), which also turns the status line off. Fix: ask the user before changing it.`);
   if (kind === "claude-hud" && !beat) findings.push("Claude Code hasn't run the HUD yet. Fix: send any message; if it stays blank, `hud install` again.");
   if (beat?.outcome === "upgrade") {

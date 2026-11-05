@@ -10,6 +10,7 @@ import nodeModule from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { detectShell } from './install.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const GIT_MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -521,6 +522,7 @@ export function commandFacts({ root, paths, env = process.env, cwd = process.cwd
     configPath: paths.configPath,
     undoPath: paths.undoPath,
     cwd,
+    shell: detectShell(env),
     heartbeat: readJsonObject(paths.heartbeat, 512 * 1024),
   };
 }

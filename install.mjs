@@ -9,10 +9,18 @@ const SHELLS = ['posix', 'gitbash', 'powershell'];
 const LAUNCHER = fileURLToPath(new URL('./scripts/statusline.mjs', import.meta.url));
 
 // Claude Code runs statusLine through bash on macOS, Linux and WSL. On Windows it uses Git Bash
-// when installed (which sets MSYSTEM for the commands Claude runs), otherwise PowerShell.
+// when installed, even if the installer itself runs from PowerShell, otherwise PowerShell.
 export function detectShell(env = process.env, platform = process.platform) {
   if (platform !== 'win32') return 'posix';
-  return env.MSYSTEM || /bash/i.test(env.SHELL ?? '') ? 'gitbash' : 'powershell';
+  if (env.MSYSTEM || /bash/i.test(env.SHELL ?? '') || env.CLAUDE_CODE_GIT_BASH_PATH?.trim()) return 'gitbash';
+  const drive = env.SystemDrive || 'C:';
+  const roots = [env.ProgramFiles || `${drive}\\Program Files`, env['ProgramFiles(x86)'] || `${drive}\\Program Files (x86)`];
+  for (const root of roots) {
+    try {
+      if (path.win32.isAbsolute(root) && fs.statSync(path.win32.join(root, 'Git', 'bin', 'bash.exe')).isFile()) return 'gitbash';
+    } catch { /* missing or inaccessible */ }
+  }
+  return 'powershell';
 }
 
 const quote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;

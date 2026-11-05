@@ -9,11 +9,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configKeys } from '../src/config.ts';
 import { DESCRIPTIONS } from '../src/schema.ts';
-import { mask, scrubStdin } from '../src/commands.ts';
+import { mask, runCommand, scrubStdin } from '../src/commands.ts';
+import { claudePaths, commandFacts, logicPaths, writeHeartbeat } from '../collector.mjs';
 
 const hud = fileURLToPath(new URL('../hud.mjs', import.meta.url));
 
-function withHome(fn) {
+async function withHome(fn) {
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'hud-commands-')));
   const configDir = path.join(home, '.claude');
   const project = path.join(home, 'secret-project');
@@ -24,7 +25,7 @@ function withHome(fn) {
   });
   const configPath = path.join(configDir, 'plugins', 'claude-hud', 'config.json');
   try {
-    return fn({ home, configDir, project, run, configPath });
+    return await fn({ home, configDir, project, run, configPath });
   } finally {
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   }
@@ -71,6 +72,49 @@ test('doctor redacts a statusLine command and reports disableAllHooks', () => wi
   writeFileSync(path.join(project, '.claude', 'settings.json'), JSON.stringify({ disableAllHooks: false }));
   assert.ok(!JSON.parse(run(['doctor']).stdout).findings.some((finding) => finding.includes('disableAllHooks')));
 }));
+
+test('doctor warns about the effective Git Bash shell mismatch even after an ok heartbeat', () =>
+  withHome(async ({ home, configDir, project }) => {
+    const paths = claudePaths({ CLAUDE_CONFIG_DIR: configDir }, home);
+    const named = logicPaths(paths, { cwd: project });
+    writeHeartbeat(paths, { outcome: 'ok' });
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    let facts;
+    Object.defineProperty(process, 'platform', { ...original, value: 'win32' });
+    try {
+      facts = commandFacts({ root: path.dirname(hud), paths, cwd: project,
+        env: { CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Program Files\\Git\\bin\\bash.exe' } });
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+    assert.equal(facts.shell, 'gitbash');
+    assert.equal(facts.heartbeat.outcome, 'ok');
+    const broken = 'C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.claude\\plugins\\claude-hud\\statusline.mjs"" --token=hunter2';
+    const correct = 'exec "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/claude-hud/statusline.cmd"';
+    for (const [command, shell, scope, mismatch] of [
+      [broken, 'gitbash', 'user', true],
+      [broken, 'powershell', 'user', false],
+      [broken, 'posix', 'user', false],
+      [correct, 'gitbash', 'user', false],
+      ['"C:/Program Files/nodejs/node.exe" "C:/Users/me/.claude/plugins/claude-hud/statusline.mjs"', 'gitbash', 'user', false],
+      ['C:\\Windows\\System32\\cmd.exe /c other-tool --token=hunter2', 'gitbash', 'user', false],
+      [broken, 'gitbash', 'user', true],
+      [correct, 'gitbash', 'project', false],
+      [broken, 'gitbash', 'local', true],
+    ]) {
+      const file = scope === 'user' ? named.user.settings : scope === 'project' ? named.project.settings : named.project.localSettings;
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ statusLine: { type: 'command', command }, disableAllHooks: true }));
+      const output = await runCommand({ now: Date.now(), paths: named, command: { name: 'doctor', args: [], facts: { ...facts, shell } } },
+        { problems: ['A config problem'] });
+      const report = JSON.parse(output.lines.join('\n'));
+      assert.equal(report.statusLine.scope, scope);
+      assert.equal(report.findings.some(finding => finding.includes('hud install --shell gitbash')), mismatch);
+      assert.ok(report.findings.some(finding => finding.includes('disableAllHooks')));
+      assert.ok(report.findings.some(finding => finding.includes('A config problem')));
+      assert.doesNotMatch(JSON.stringify(report), /hunter2|None\. The HUD is set up/);
+    }
+  }));
 
 test('every config key is described for `hud schema`, and nothing else is', () => {
   assert.deepEqual(Object.keys(DESCRIPTIONS).sort(), configKeys().map((entry) => entry.key).sort());
